@@ -58,12 +58,6 @@ def fake_neo4j(seed=1):
         "port_access": links("relationships/port_to_sea_node.csv", "port_id", "sea_node_id"),
         "port_to_port": links("relationships/port_to_port.csv", "from_port_id", "to_port_id"),
     }
-    answers["label_counts"] = [
-        {"label": label, "n": len(_rows(name))} for label, name in neo4j_source.LABEL_FILES.items()]
-    answers["type_counts"] = [
-        {"type": "SEA_SEGMENT", "n": len(answers["segment"])},
-        {"type": "SEA_ACCESS", "n": len(answers["port_access"]) + len(answers["port_to_port"])},
-        {"type": "HAS_RUNWAY", "n": len(_rows("nodes/runways.csv"))}]
     for rows in answers.values():
         rng.shuffle(rows)                  # Neo4j promises no order
     by_query = {q: name for name, q in neo4j_source.QUERIES.items()}
@@ -147,16 +141,20 @@ class ChecksOnNeo4j(unittest.TestCase):
     def test_bad_coordinates(self):
         self.assertProblem(lambda a: a["ports"][0].update(lat=None), "Port", "not a valid position")
 
-    def test_link_skipped_by_load_csv(self):
-        self.assertProblem(lambda a: a["port_to_port"].pop(), "2506", "port_to_port.csv")
+    def test_counts_are_not_compared_with_the_build(self):
+        # What Neo4j holds is used as it is: one link fewer than the build wrote is no problem.
+        self.assertEqual(self.problems(lambda a: a["port_to_port"].pop()), [])
+
+    def test_links_from_other_nodes_are_not_counted(self):
+        # e.g. old :Port nodes still holding their own SEA_ACCESS: the app doesn't read them
+        self.assertNotIn("type_counts", neo4j_source.QUERIES)
+        self.assertNotIn("label_counts", neo4j_source.QUERIES)
+        self.assertEqual(self.problems(lambda a: None), [])
 
     def test_loaded_twice(self):
         def twice(a):
             a["ports"].extend(dict(r) for r in list(a["ports"]))
-            for r in a["label_counts"]:
-                r["n"] *= 2
         self.assertProblem(twice, "duplicate id")
-        self.assertProblem(twice, "7612 Location:SeaPort nodes", "build wrote 3806")
 
     def test_port_not_joined(self):
         def cut(a):

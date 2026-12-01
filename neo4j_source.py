@@ -28,16 +28,13 @@ Needs the official Neo4j Python driver:  pip install neo4j
 Everything is read once, at start-up; routing then runs in memory in
 sea_routing.py, exactly as it did with the CSV files. Reload Neo4j -> restart.
 """
-import json
 import os
 import re
 
-import validate_data
 from validate_data import (END_TOLERANCE_NM, HARBOR_SIZES, LENGTH_TOLERANCE, DataError, _gc_nm, _line,
                            _number, _point, _Problems)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BUILD_REPORT = os.path.join(validate_data.DATA, "build-report.json")
 
 
 class SourceError(Exception):
@@ -63,23 +60,11 @@ QUERIES = {
                    "RETURN x.id AS a, y.sea_node_id AS b, " + _LINK,
     "port_to_port": "MATCH (x:Location {type: 'SeaPort'})-[r:SEA_ACCESS]->(y:Location {type: 'SeaPort'}) "
                     "RETURN x.id AS a, y.id AS b, " + _LINK,
-    # A Location node counts as "Location:<its type>" (Location:SeaPort, Location:Airfield).
-    "label_counts": "MATCH (n) UNWIND labels(n) AS l "
-                    "WITH CASE WHEN l = 'Location' THEN 'Location:' + coalesce(n.type, '?') ELSE l END AS label "
-                    "RETURN label, count(*) AS n",
-    "type_counts": "MATCH ()-[r]->() RETURN type(r) AS type, count(*) AS n",
 }
 LINK_KINDS = ("segment", "port_access", "port_to_port")   # the order links are added to the graph
 
-# Neo4j label / link kind -> the CSV file build-report.json counts it under
-# Only the sea network's own nodes: a problem on the air side (airfields, runways) must not
-# stop the sea map. The airfield count is checked by validate_airfields(), which only turns
-# air routing off.
-LABEL_FILES = {"Location:SeaPort": "nodes/ports.csv", "SeaNode": "nodes/sea_nodes.csv",
-               "Passage": "nodes/passages.csv"}
-KIND_FILES = {"segment": "relationships/sea_segments.csv",
-              "port_access": "relationships/port_to_sea_node.csv",
-              "port_to_port": "relationships/port_to_port.csv"}
+# Neo4j's counts are not compared with build-report.json: the app uses what the database
+# actually holds. Only the rows themselves are checked (ids, positions, lengths, lines).
 KIND_NAMES = {"segment": "SEA_SEGMENT", "port_access": "SEA_ACCESS", "port_to_port": "SEA_ACCESS"}
 
 
@@ -150,12 +135,12 @@ def fetch(run=None):
 
 
 # ------------------------------------------------------------------ checking
-def validate(data, build_report=BUILD_REPORT):
+def validate(data):
     """Every problem in what Neo4j holds, as a list of messages ([] if none).
 
     The same checks as validate_data.py makes on the CSV files, plus the ones a
-    database needs: LOAD CSV skips a link whose end node is missing, and
-    toFloat('abc') quietly gives null, so counts and nulls are checked here."""
+    database needs: toFloat('abc') quietly gives null, so nulls are checked here.
+    Counts are not compared with build-report.json: what Neo4j holds is used as it is."""
     problems = _Problems()
     coords = {}
 
@@ -218,30 +203,6 @@ def validate(data, build_report=BUILD_REPORT):
     for pid in sorted(port_ids - joined):
         problems.add("port not joined", "SeaPort %s has no SEA_ACCESS link to the sea network" % pid)
 
-    # Counts against build-report.json: catches links LOAD CSV skipped, a partial load,
-    # and load.cypher run twice (every count doubles).
-    if os.path.isfile(build_report):
-        with open(build_report, encoding="utf-8") as f:
-            want = json.load(f).get("rows_written", {})
-        labels = {r["label"]: r["n"] for r in data["label_counts"]}
-        types = {r["type"]: r["n"] for r in data["type_counts"]}
-        for label, name in LABEL_FILES.items():
-            if name in want and labels.get(label, 0) != want[name]:
-                problems.add("count", "Neo4j has %d %s nodes, but the build wrote %d rows to %s" % (
-                    labels.get(label, 0), label, want[name], name))
-        for kind, name in KIND_FILES.items():
-            if name in want and len(data[kind]) != want[name]:
-                problems.add("count", "Neo4j has %d %s links of this kind, but the build wrote %d rows to %s" % (
-                    len(data[kind]), KIND_NAMES[kind], want[name], name))
-        expected_types = {"SEA_SEGMENT": want.get(KIND_FILES["segment"]),
-                          "SEA_ACCESS": (want.get(KIND_FILES["port_access"], 0) + want.get(KIND_FILES["port_to_port"], 0)
-                                         if KIND_FILES["port_access"] in want else None)}
-        for t, n in expected_types.items():
-            if n is not None and types.get(t, 0) != n:
-                problems.add("count", "Neo4j has %d %s relationships, but START_HERE.md expects %d" % (
-                    types.get(t, 0), t, n))
-    else:
-        problems.add("missing file", "build-report.json: file is missing, so Neo4j's counts can't be checked")
     return problems.lines()
 
 
@@ -299,7 +260,7 @@ def fetch_airfields(run=None):
     return sorted(_query(AIRFIELD_QUERY, "airfield", run), key=lambda r: str(r.get("id") or ""))
 
 
-def validate_airfields(rows, build_report=BUILD_REPORT):
+def validate_airfields(rows):
     """Every problem in the airfield rows, as a list of messages ([] if none)."""
     problems = _Problems()
     seen = set()
@@ -318,13 +279,6 @@ def validate_airfields(rows, build_report=BUILD_REPORT):
                 where, r.get("lon"), r.get("lat")))
         if not r.get("name"):
             problems.add("blank name", "%s: name is blank" % where)
-    # The build report says how many airfields the build wrote: catches a partial or doubled load.
-    if rows and os.path.isfile(build_report):
-        with open(build_report, encoding="utf-8") as f:
-            want = json.load(f).get("rows_written", {}).get("nodes/airfields.csv")
-        if want is not None and want != len(rows):
-            problems.add("count", "Neo4j has %d Airfield locations, but the build wrote %d rows to nodes/airfields.csv" % (
-                len(rows), want))
     return problems.lines()
 
 

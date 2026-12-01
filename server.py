@@ -56,6 +56,8 @@ except DataError as e:
     # raise SystemExit("Not starting: %s\nFix the rows above, or rebuild the data (see MIGRATION.md)." % e)
     raise SystemExit("Not starting: %s\nReload Neo4j from the CSV files (neo4j-datamodel/START_HERE.md), "
                      "or rebuild the data (see MIGRATION.md)." % e)
+print("%d sea ports, %d sea nodes, %d sea links" % (     # what Neo4j actually holds, as loaded
+    len(SEA.ports), len(SEA.coords) - len(SEA.ports), len(SEA.edges)))
 SEA.links_in_areas([])      # build the area index now, not on the first request
 # One lock per graph: a graph's lazy caches aren't built for concurrent first use,
 # and a slow sea search shouldn't hold up an air one.

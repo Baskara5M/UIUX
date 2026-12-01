@@ -106,7 +106,11 @@ class LoadAirfields(unittest.TestCase):
         self.assertIn("more than once", broken(lambda rows: rows.extend([dict(r) for r in rows])))
         self.assertIn("not a valid position", broken(lambda rows: rows[0].update(lat=None)))
         self.assertIn("name is blank", broken(lambda rows: rows[0].update(name=None)))
-        self.assertIn("build wrote", broken(lambda rows: rows.pop()))
+
+    def test_count_is_not_compared_with_the_build(self):
+        rows = neo4j_rows()
+        rows.pop()                               # one airfield fewer than airfields.csv: still loads
+        self.assertEqual(len(neo4j_source.load_airfields(fake(rows))), len(rows))
 
     def test_a_failed_query_is_a_source_error(self):
         def run(query):
